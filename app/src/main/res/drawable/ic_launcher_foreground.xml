@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Top-left quadrant subdivided: the "higher resolution" corner -->
+    <path android:fillColor="#FFFFFF" android:pathData="M30,30h12v12h-12z" />
+    <path android:fillColor="#CFCFCF" android:pathData="M42,30h12v12h-12z" />
+    <path android:fillColor="#A8A8A8" android:pathData="M30,42h12v12h-12z" />
+    <path android:fillColor="#E6E6E6" android:pathData="M42,42h12v12h-12z" />
+    <!-- Other quadrants: coarser blocks -->
+    <path android:fillColor="#8A8E95" android:pathData="M54,30h24v24h-24z" />
+    <path android:fillColor="#6A6E75" android:pathData="M30,54h24v24h-24z" />
+    <path android:fillColor="#B4B7BC" android:pathData="M54,54h24v24h-24z" />
+</vector>
