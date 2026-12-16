@@ -32,6 +32,13 @@ class PixelView(context: Context) : View(context) {
             invalidate()
         }
 
+    /** Small label drawn over the top-left corner. Lines are separated by newlines. */
+    var caption: String = ""
+        set(value) {
+            field = value
+            invalidate()
+        }
+
     /** When true, shrinking (never enlarging) is smoothed. Used for the original only. */
     var smoothDownscale: Boolean = false
 
@@ -53,6 +60,14 @@ class PixelView(context: Context) : View(context) {
             TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics
         )
     }
+    private val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#ECEAE6")
+        typeface = Typeface.MONOSPACE
+        textSize = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP, 9.5f, resources.displayMetrics
+        )
+    }
+    private val captionBg = Paint().apply { color = Color.parseColor("#B30D0E10") }
     private val dst = Rect()
 
     init {
@@ -71,6 +86,7 @@ class PixelView(context: Context) : View(context) {
                 canvas.drawText(line, width / 2f, y, textPaint)
                 y += lineHeight
             }
+            drawCaption(canvas)
             return
         }
 
@@ -86,5 +102,21 @@ class PixelView(context: Context) : View(context) {
         canvas.drawRect(
             dst.left - 0.5f, dst.top - 0.5f, dst.right + 0.5f, dst.bottom + 0.5f, outlinePaint
         )
+        drawCaption(canvas)
+    }
+
+    private fun drawCaption(canvas: Canvas) {
+        if (caption.isEmpty()) return
+        val lines = caption.split("\n")
+        val pad = 4f * resources.displayMetrics.density
+        val lineH = captionPaint.fontSpacing
+        var textW = 0f
+        for (l in lines) textW = max(textW, captionPaint.measureText(l))
+        canvas.drawRect(0f, 0f, min(width.toFloat(), textW + 2 * pad), lines.size * lineH + pad, captionBg)
+        var y = pad / 2f - captionPaint.ascent()
+        for (l in lines) {
+            canvas.drawText(l, pad, y, captionPaint)
+            y += lineH
+        }
     }
 }

@@ -1,7 +1,8 @@
 # Resolution Study
 
-Native Android app (Kotlin, no third-party libraries, no permissions). Open an image, then step the
-slider to halve its resolution each step, down to 1 × 1. Everything happens on the device.
+Native Android app (Kotlin, no third-party libraries, no permissions). Pick an image from **Gallery**
+(Android photo picker, includes Google Photos) or **Files**, or share a photo to the app from Google
+Photos. Then step the slider to halve its resolution each step, down to 1 × 1. Everything happens on the device.
 
 ## Get the APK
 
@@ -33,10 +34,15 @@ Command line: `gradle assembleDebug` (Gradle 8.9 or newer), output in `app/build
 - The processed preview is drawn with nearest-neighbour scaling, so output pixels stay square.
 - The original preview is a smaller display copy only; the full-resolution pixels are what get processed.
 
+## Layout
+
+Title bar on top, one control panel at the bottom, previews fill everything between with no scrolling.
+Tall photos show the two previews side by side, wide photos stack them, whichever gives the larger image.
+
 ## Saving
 
-- **Save actual resolution**: a PNG at exactly the current output size (for example 32 × 24).
-- **Save enlarged preview**: the same pixels enlarged by a whole-number factor (up to about 2048 px on
+- **Save actual** (**Save actual resolution**): a PNG at exactly the current output size (for example 32 × 24).
+- **Save zoom** (**Save enlarged preview**): the same pixels enlarged by a whole-number factor (up to about 2048 px on
   the long edge) with nearest neighbour, so each output pixel is an exact square.
 
 Files go wherever you choose in the system save dialog.

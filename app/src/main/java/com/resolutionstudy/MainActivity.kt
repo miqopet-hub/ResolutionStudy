@@ -1,6 +1,7 @@
 package com.resolutionstudy
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -13,19 +14,19 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -62,28 +63,20 @@ class MainActivity : Activity() {
     private val wrapContent = ViewGroup.LayoutParams.WRAP_CONTENT
 
     // ---- views ----
-    private lateinit var scroll: ScrollView
-    private lateinit var header: LinearLayout
+    private lateinit var descView: TextView
     private lateinit var previews: LinearLayout
-    private lateinit var originalPanel: LinearLayout
-    private lateinit var processedPanel: LinearLayout
     private lateinit var originalView: PixelView
     private lateinit var processedView: PixelView
-    private lateinit var originalCaption: TextView
-    private lateinit var processedCaption: TextView
-    private lateinit var secondary: LinearLayout
     private lateinit var resText: TextView
+    private lateinit var infoText: TextView
     private lateinit var seek: SeekBar
-    private lateinit var pixelsVal: TextView
-    private lateinit var reductionVal: TextView
-    private lateinit var stepVal: TextView
-    private lateinit var methodGroup: RadioGroup
-    private lateinit var radioArea: RadioButton
-    private lateinit var radioNearest: RadioButton
-    private lateinit var openBtn: Button
+    private lateinit var segArea: TextView
+    private lateinit var segNearest: TextView
+    private lateinit var galleryBtn: Button
+    private lateinit var filesBtn: Button
     private lateinit var resetBtn: Button
     private lateinit var saveActualBtn: Button
-    private lateinit var saveEnlargedBtn: Button
+    private lateinit var saveZoomBtn: Button
 
     // ---- state ----
     /** The original uploaded image. Written once on load, only ever read afterwards. */
@@ -115,7 +108,15 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         buildUi()
         setControlsEnabled(false)
+        paintSegments()
         updateReadouts()
+        handleIncoming(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncoming(intent)
     }
 
     override fun onDestroy() {
@@ -127,7 +128,26 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        scroll.post { sizePreviews() }
+        previews.post { applyPreviewLayout() }
+    }
+
+    /** Images shared or opened from Google Photos, Gallery or a file manager. */
+    private fun handleIncoming(i: Intent?) {
+        if (i == null) return
+        val uri: Uri? = when (i.action) {
+            Intent.ACTION_SEND ->
+                if (i.type?.startsWith("image/") == true) {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                    }
+                } else null
+            Intent.ACTION_VIEW -> i.data
+            else -> null
+        }
+        if (uri != null) loadImage(uri)
     }
 
     // =====================================================================
@@ -135,6 +155,8 @@ class MainActivity : Activity() {
     // =====================================================================
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
 
     private fun label(
         text: String,
@@ -152,44 +174,54 @@ class MainActivity : Activity() {
         letterSpacing = spacing
     }
 
+    private fun outline(fill: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(fill)
+        setStroke(dp(1), cLine)
+        cornerRadius = dp(4).toFloat()
+    }
+
     private fun makeButton(text: String): Button = Button(this).apply {
         this.text = text
         setAllCaps(false)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         setTextColor(cText)
-        typeface = Typeface.MONOSPACE
+        maxLines = 1
         minWidth = 0
         minHeight = 0
         minimumWidth = 0
-        minimumHeight = dp(44)
-        setPadding(dp(6), dp(4), dp(6), dp(4))
+        minimumHeight = 0
+        setPadding(dp(8), 0, dp(8), 0)
         stateListAnimator = null
-        val shape = GradientDrawable().apply {
-            setColor(cSurface)
-            setStroke(dp(1), cLine)
-            cornerRadius = dp(4).toFloat()
-        }
-        background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#33FFFFFF")), shape, null)
+        background = RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor("#33FFFFFF")), outline(cSurface), null
+        )
     }
 
-    private fun statCell(title: String): Pair<LinearLayout, TextView> {
-        val value = label("—", 13f, cText)
-        val cell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(label(title, 10f, cMuted, spacing = 0.12f))
-            addView(value)
-        }
-        return cell to value
+    private fun makeSegment(text: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        maxLines = 1
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        isClickable = true
+        setOnClickListener { onClick() }
     }
 
-    private fun panel(caption: TextView, view: PixelView): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(caption, LinearLayout.LayoutParams(matchParent, wrapContent).apply {
-                bottomMargin = dp(6)
-            })
-            addView(view, LinearLayout.LayoutParams(matchParent, dp(160)))
+    private fun paintSegments() {
+        val pairs = listOf(segArea to Method.AREA, segNearest to Method.NEAREST)
+        for ((tv, m) in pairs) {
+            val selected = method == m
+            tv.setTextColor(if (selected) cBg else cText)
+            tv.background = outline(if (selected) cText else cSurface)
         }
+    }
+
+    private fun setMethod(m: Method) {
+        if (m == method) return
+        method = m
+        paintSegments()
+        updateReadouts()
+        requestRender()
+    }
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
@@ -198,110 +230,56 @@ class MainActivity : Activity() {
             fitsSystemWindows = true
         }
 
-        // ---- header ----
-        header = LinearLayout(this).apply {
+        // ---- top bar: title and the two ways to pick an image ----
+        descView = label(
+            "An investigation into the limits of photographic information.",
+            10f, cMuted, mono = false
+        )
+        val titleColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(label("RESOLUTION STUDY", 18f, cText, bold = true, spacing = 0.18f))
-            addView(
-                label(
-                    "An investigation into the limits of photographic information.",
-                    12f, cMuted, mono = false
-                ).apply { setPadding(0, dp(2), 0, 0) }
-            )
+            addView(label("RESOLUTION STUDY", 15f, cText, bold = true, spacing = 0.14f))
+            addView(descView)
+        }
+        galleryBtn = makeButton("Gallery").apply { setOnClickListener { openGallery() } }
+        filesBtn = makeButton("Files").apply { setOnClickListener { openFiles() } }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            addView(titleColumn, lp(0, wrapContent, 1f))
+            addView(galleryBtn, lp(wrapContent, dp(34)).apply { rightMargin = dp(6) })
+            addView(filesBtn, lp(wrapContent, dp(34)))
         }
 
-        // ---- previews ----
+        // ---- previews: use all remaining space ----
         originalView = PixelView(this).apply {
             smoothDownscale = true
-            placeholder = "Tap to open an image\nJPEG · PNG · WebP"
-            minimumHeight = dp(100)
-            setOnClickListener { if (src == null) openPicker() }
+            caption = "ORIGINAL"
+            placeholder = "Tap to pick\nfrom Gallery or\nGoogle Photos"
+            setOnClickListener { if (src == null) openGallery() }
         }
-        processedView = PixelView(this).apply { minimumHeight = dp(100) }
-        originalCaption = label("ORIGINAL", 11f, cMuted, spacing = 0.12f)
-        processedCaption = label("PROCESSED", 11f, cMuted, spacing = 0.12f)
-        originalPanel = panel(originalCaption, originalView)
-        processedPanel = panel(processedCaption, processedView)
+        processedView = PixelView(this).apply { caption = "PROCESSED" }
         previews = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(14), 0, dp(14))
-            addView(originalPanel, LinearLayout.LayoutParams(matchParent, wrapContent))
-            addView(processedPanel, LinearLayout.LayoutParams(matchParent, wrapContent))
-        }
-
-        // ---- method selector + buttons (scrolls with the previews) ----
-        radioArea = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "Area averaging"
-            setTextColor(cText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            buttonTintList = ColorStateList.valueOf(cText)
-        }
-        radioNearest = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "Nearest neighbour"
-            setTextColor(cText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            buttonTintList = ColorStateList.valueOf(cText)
-        }
-        methodGroup = RadioGroup(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(radioArea, RadioGroup.LayoutParams(0, wrapContent, 1f))
-            addView(radioNearest, RadioGroup.LayoutParams(0, wrapContent, 1f))
-            check(radioArea.id)
-            setOnCheckedChangeListener { _, checkedId ->
-                method = if (checkedId == radioNearest.id) Method.NEAREST else Method.AREA
-                updateReadouts()
-                requestRender()
-            }
-        }
-
-        openBtn = makeButton("Open image").apply { setOnClickListener { openPicker() } }
-        resetBtn = makeButton("Reset").apply { setOnClickListener { resetAll() } }
-        saveActualBtn = makeButton("Save actual resolution").apply {
-            setOnClickListener { startSave(enlarged = false) }
-        }
-        saveEnlargedBtn = makeButton("Save enlarged preview").apply {
-            setOnClickListener { startSave(enlarged = true) }
-        }
-
-        val row1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(openBtn, LinearLayout.LayoutParams(0, wrapContent, 1f).apply { rightMargin = dp(4) })
-            addView(resetBtn, LinearLayout.LayoutParams(0, wrapContent, 1f).apply { leftMargin = dp(4) })
-        }
-        val row2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(saveActualBtn, LinearLayout.LayoutParams(0, wrapContent, 1f).apply { rightMargin = dp(4) })
-            addView(saveEnlargedBtn, LinearLayout.LayoutParams(0, wrapContent, 1f).apply { leftMargin = dp(4) })
-        }
-        secondary = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(label("METHOD", 10f, cMuted, spacing = 0.12f))
-            addView(methodGroup, LinearLayout.LayoutParams(matchParent, wrapContent))
-            addView(row1, LinearLayout.LayoutParams(matchParent, wrapContent).apply { topMargin = dp(8) })
-            addView(row2, LinearLayout.LayoutParams(matchParent, wrapContent).apply { topMargin = dp(8) })
-        }
-
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(16))
-            addView(header, LinearLayout.LayoutParams(matchParent, wrapContent))
-            addView(previews, LinearLayout.LayoutParams(matchParent, wrapContent))
-            addView(secondary, LinearLayout.LayoutParams(matchParent, wrapContent))
-        }
-        scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            addView(content, ViewGroup.LayoutParams(matchParent, wrapContent))
+            setPadding(dp(8), dp(4), dp(8), dp(8))
+            addView(originalView, lp(0, matchParent, 1f))
+            addView(processedView, lp(0, matchParent, 1f))
             addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
                 if ((b - t) != (oldB - oldT) || (r - l) != (oldR - oldL)) {
-                    post { sizePreviews() }
+                    post { applyPreviewLayout() }
                 }
             }
         }
 
-        // ---- pinned bottom panel: resolution, slider, stats ----
-        resText = label("— × —", 28f, cText, bold = true)
+        // ---- bottom panel: resolution, slider, controls ----
+        resText = label("— × —", 24f, cText, bold = true)
+        infoText = label("", 10f, cMuted).apply { gravity = Gravity.END }
+        val readoutRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(resText, lp(0, wrapContent, 1f))
+            addView(infoText, lp(wrapContent, wrapContent))
+        }
 
         seek = SeekBar(this).apply {
             max = 0
@@ -310,17 +288,16 @@ class MainActivity : Activity() {
             thumb = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(cText)
-                setSize(dp(28), dp(28))
+                setSize(dp(26), dp(26))
             }
             progressTintList = ColorStateList.valueOf(cText)
             progressBackgroundTintList = ColorStateList.valueOf(cLine)
             tickMark = GradientDrawable().apply {
                 setColor(cMuted)
-                setSize(dp(2), dp(10))
+                setSize(dp(2), dp(9))
             }
             splitTrack = false
-            setPadding(dp(16), 0, dp(16), 0)
-            minimumHeight = dp(48)
+            setPadding(dp(14), 0, dp(14), 0)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     step = progress
@@ -333,87 +310,80 @@ class MainActivity : Activity() {
             })
         }
 
-        val (pixelsCell, pv) = statCell("PIXELS")
-        val (reductionCell, rv) = statCell("REDUCTION")
-        val (stepCell, sv) = statCell("STEP")
-        pixelsVal = pv
-        reductionVal = rv
-        stepVal = sv
-        val stats = LinearLayout(this).apply {
+        segArea = makeSegment("Area avg") { setMethod(Method.AREA) }
+        segNearest = makeSegment("Nearest") { setMethod(Method.NEAREST) }
+        resetBtn = makeButton("Reset").apply { setOnClickListener { resetAll() } }
+        saveActualBtn = makeButton("Save actual").apply {
+            setOnClickListener { startSave(enlarged = false) }
+        }
+        saveZoomBtn = makeButton("Save zoom").apply {
+            setOnClickListener { startSave(enlarged = true) }
+        }
+        val controlRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(pixelsCell, LinearLayout.LayoutParams(0, wrapContent, 1f))
-            addView(reductionCell, LinearLayout.LayoutParams(0, wrapContent, 1.7f))
-            addView(stepCell, LinearLayout.LayoutParams(0, wrapContent, 0.8f))
+            val h = dp(36)
+            addView(segArea, lp(0, h, 1.1f).apply { rightMargin = dp(3) })
+            addView(segNearest, lp(0, h, 1.0f).apply { rightMargin = dp(10) })
+            addView(resetBtn, lp(0, h, 0.8f).apply { rightMargin = dp(3) })
+            addView(saveActualBtn, lp(0, h, 1.3f).apply { rightMargin = dp(3) })
+            addView(saveZoomBtn, lp(0, h, 1.2f))
         }
 
         val pinned = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(cSurface)
-            setPadding(dp(16), dp(10), dp(16), dp(12))
-            addView(resText, LinearLayout.LayoutParams(matchParent, wrapContent))
-            addView(seek, LinearLayout.LayoutParams(matchParent, wrapContent).apply {
-                leftMargin = -dp(16)
-                rightMargin = -dp(16)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            addView(readoutRow, lp(matchParent, wrapContent))
+            addView(seek, lp(matchParent, dp(40)).apply {
+                leftMargin = -dp(14)
+                rightMargin = -dp(14)
             })
-            addView(stats, LinearLayout.LayoutParams(matchParent, wrapContent))
+            addView(controlRow, lp(matchParent, wrapContent).apply { topMargin = dp(2) })
         }
         val divider = View(this).apply { setBackgroundColor(cLine) }
 
-        root.addView(scroll, LinearLayout.LayoutParams(matchParent, 0, 1f))
-        root.addView(divider, LinearLayout.LayoutParams(matchParent, dp(1)))
-        root.addView(pinned, LinearLayout.LayoutParams(matchParent, wrapContent))
+        root.addView(topBar, lp(matchParent, wrapContent))
+        root.addView(previews, lp(matchParent, 0, 1f))
+        root.addView(divider, lp(matchParent, dp(1)))
+        root.addView(pinned, lp(matchParent, wrapContent))
         setContentView(root)
     }
 
     /**
-     * Sizes the two previews so that, on a phone, both are visible at once with the
-     * slider pinned below them. Stacked in portrait, side by side in landscape.
+     * Picks whichever arrangement shows the photo larger: side by side for tall photos,
+     * stacked for wide ones. Re-evaluated when an image loads and when the size changes.
      */
-    private fun sizePreviews() {
-        if (scroll.height == 0 || scroll.width == 0) return
-        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val gutter = dp(16)
-        val width = scroll.width - 2 * gutter
-        val caption = dp(22)
-        val previewsPadding = dp(28)
-        val available = scroll.height - dp(28) - header.height - secondary.height - previewsPadding
+    private fun applyPreviewLayout() {
+        val availW = previews.width - previews.paddingLeft - previews.paddingRight
+        val availH = previews.height - previews.paddingTop - previews.paddingBottom
+        if (availW <= 0 || availH <= 0) return
+        val gap = dp(8)
 
-        val viewHeight = if (landscape) {
-            min(max(available - caption, dp(120)), width / 2)
-        } else {
-            min(max(available / 2 - caption, dp(120)), width)
+        var sideBySide = true
+        if (src != null) {
+            val w = srcW.toDouble()
+            val h = srcH.toDouble()
+            val scaleSide = min(((availW - gap) / 2.0) / w, availH / h)
+            val scaleStack = min(availW / w, ((availH - gap) / 2.0) / h)
+            sideBySide = scaleSide >= scaleStack
         }
 
-        previews.orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        val panels = listOf(originalPanel, processedPanel)
-        for ((index, p) in panels.withIndex()) {
-            val lp = LinearLayout.LayoutParams(
-                if (landscape) 0 else matchParent,
-                wrapContent,
-                if (landscape) 1f else 0f
-            )
-            if (landscape) {
-                if (index == 0) lp.rightMargin = dp(8) else lp.leftMargin = dp(8)
-            } else {
-                if (index == 0) lp.bottomMargin = dp(10)
-            }
-            p.layoutParams = lp
-            val view = p.getChildAt(1)
-            val vlp = view.layoutParams as LinearLayout.LayoutParams
-            vlp.width = matchParent
-            vlp.height = viewHeight
-            view.layoutParams = vlp
+        previews.orientation = if (sideBySide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        if (sideBySide) {
+            originalView.layoutParams = lp(0, matchParent, 1f).apply { rightMargin = gap / 2 }
+            processedView.layoutParams = lp(0, matchParent, 1f).apply { leftMargin = gap / 2 }
+        } else {
+            originalView.layoutParams = lp(matchParent, 0, 1f).apply { bottomMargin = gap / 2 }
+            processedView.layoutParams = lp(matchParent, 0, 1f).apply { topMargin = gap / 2 }
         }
     }
 
     private fun setControlsEnabled(on: Boolean) {
         seek.isEnabled = on && maxStep > 0
-        for (b in listOf(resetBtn, saveActualBtn, saveEnlargedBtn)) {
-            b.isEnabled = on
-            b.alpha = if (on) 1f else 0.35f
+        for (v in listOf<View>(resetBtn, saveActualBtn, saveZoomBtn, segArea, segNearest)) {
+            v.isEnabled = on
+            v.alpha = if (on) 1f else 0.35f
         }
-        radioArea.isEnabled = on
-        radioNearest.isEnabled = on
     }
 
     // =====================================================================
@@ -424,13 +394,36 @@ class MainActivity : Activity() {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
-    private fun openPicker() {
+    /** Android photo picker on 13+ (includes Google Photos); chooser listing Gallery and Photos before that. */
+    private fun openGallery() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                val intent = Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }
+                startActivityForResult(intent, REQ_OPEN)
+            } else {
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                }
+                startActivityForResult(Intent.createChooser(intent, "Choose an image"), REQ_OPEN)
+            }
+        } catch (e: ActivityNotFoundException) {
+            openFiles()
+        }
+    }
+
+    /** Document picker: browse any storage, including Downloads and Drive. */
+    private fun openFiles() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "image/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp"))
         }
-        startActivityForResult(intent, REQ_OPEN)
+        try {
+            startActivityForResult(intent, REQ_OPEN)
+        } catch (e: ActivityNotFoundException) {
+            toast("No file picker available")
+        }
     }
 
     private fun startSave(enlarged: Boolean) {
@@ -491,7 +484,7 @@ class MainActivity : Activity() {
 
     private fun loadImage(uri: Uri) {
         val token = ++loadToken
-        processedCaption.text = "LOADING…"
+        processedView.caption = "LOADING…"
         loader.execute {
             try {
                 val loaded = decode(uri)
@@ -594,11 +587,12 @@ class MainActivity : Activity() {
         current = null
         processedView.bitmap = null
         originalView.bitmap = l.display
-        originalCaption.text = "ORIGINAL  ${l.w} × ${l.h}"
+        originalView.caption = "ORIGINAL ${l.w} × ${l.h}"
+        descView.visibility = View.GONE
         seek.max = maxStep
         seek.progress = 0
-        openBtn.text = "New image"
         setControlsEnabled(true)
+        applyPreviewLayout()
         updateReadouts()
         requestRender()
     }
@@ -606,13 +600,11 @@ class MainActivity : Activity() {
     private fun resetAll() {
         if (src == null) return
         step = 0
+        method = Method.AREA
         seek.progress = 0
-        if (method != Method.AREA) {
-            methodGroup.check(radioArea.id)
-        } else {
-            updateReadouts()
-            requestRender()
-        }
+        paintSegments()
+        updateReadouts()
+        requestRender()
     }
 
     // =====================================================================
@@ -665,10 +657,8 @@ class MainActivity : Activity() {
     private fun updateReadouts() {
         if (src == null) {
             resText.text = "— × —"
-            pixelsVal.text = "—"
-            reductionVal.text = "—"
-            stepVal.text = "—"
-            processedCaption.text = "PROCESSED"
+            infoText.text = ""
+            processedView.caption = "PROCESSED"
             return
         }
         val ow = Resampler.dim(srcW, step)
@@ -676,11 +666,10 @@ class MainActivity : Activity() {
         val pixels = ow.toLong() * oh
         val ratio = (srcW.toLong() * srcH).toDouble() / pixels
         resText.text = "$ow × $oh"
-        pixelsVal.text = intFmt.format(pixels)
-        reductionVal.text = "÷${intFmt.format(1L shl step)}  (÷${fmtRatio(ratio)} px)"
-        stepVal.text = "$step / $maxStep"
-        val name = if (method == Method.AREA) "AREA AVERAGING" else "NEAREST NEIGHBOUR"
-        processedCaption.text = "PROCESSED  $ow × $oh  ·  $name"
+        infoText.text = "STEP $step/$maxStep  ·  ${intFmt.format(pixels)} px\n" +
+            "÷${intFmt.format(1L shl step)} side  ·  ÷${fmtRatio(ratio)} px"
+        val methodName = if (method == Method.AREA) "AREA AVERAGING" else "NEAREST NEIGHBOUR"
+        processedView.caption = "PROCESSED $ow × $oh\n$methodName"
     }
 
     companion object {
